@@ -5,19 +5,41 @@ from __future__ import annotations
 import argparse
 import sys
 from dataclasses import replace
+from typing import Any
 
 from pipeline.config import PipelineConfig, load_config, validate_cloudflare_settings
-from pipeline.logger import RunLogEntry, append_run_log, new_run_id
+from pipeline.logger import (
+    RunLogEntry,
+    append_run_log,
+    new_run_id,
+    redact_secrets,
+    secrets_from_config,
+    track_stage_failure,
+)
 from pipeline.providers.cloudflare_flux import verify_cloudflare_token
 from pipeline.providers.external_images import validate_external_keyframes
 from pipeline.providers.pillow_heritage import generate_offline_heritage_references
-from pipeline.retry import NonRetryableError
+from pipeline.retry import NonRetryableError, RetryableError
 from pipeline.stage1_reference import run_stage1_reference
 from pipeline.stage2_storyboard import run_stage2_storyboard
 from pipeline.stage3_visuals import run_stage3_keyframes, run_stage3_videos
 from pipeline.stage4_audio import run_stage4_audio
 from pipeline.stage5_qa import run_stage5_qa
 from pipeline.stage6_assemble import run_stage6_assemble, run_stage6_radio_cut
+from pipeline.validate import ValidationReport, load_and_validate_storyboard
+
+
+def _load_valid_storyboard_readonly(config: PipelineConfig) -> tuple[dict[str, Any], ValidationReport]:
+    """Read and validate storyboard.json without creating directories or writing manifests/logs."""
+    try:
+        storyboard, report = load_and_validate_storyboard(
+            config.storyboard_path, config.schema_path
+        )
+    except (OSError, ValueError) as exc:
+        raise NonRetryableError(f"Failed to load storyboard or schema: {exc}") from exc
+    if not report.valid:
+        raise NonRetryableError("Storyboard validation failed:\n- " + "\n- ".join(report.errors))
+    return storyboard, report
 
 
 def _apply_overrides(config: PipelineConfig, args: argparse.Namespace) -> PipelineConfig:
@@ -89,8 +111,9 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         return _dispatch(args, config, run_id)
-    except NonRetryableError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+    except (NonRetryableError, RetryableError) as exc:
+        safe_msg = redact_secrets(str(exc), secrets_from_config(config))
+        print(f"ERROR: {safe_msg}", file=sys.stderr)
         return 1
 
 
@@ -111,8 +134,8 @@ def _dispatch(args: argparse.Namespace, config: PipelineConfig, run_id: str) -> 
         print(f"Cloudflare token verification response: {res}")
         return 0
 
-    storyboard, report = run_stage2_storyboard(config, run_id=run_id)
     if args.command == "validate":
+        _, report = _load_valid_storyboard_readonly(config)
         print(
             f"VALID: {report.shot_count} shots ({report.shots_duration_sec:.1f}s) + "
             f"end_card ({report.end_card_duration_sec:.1f}s) = {report.total_duration_sec:.1f}s "
@@ -123,6 +146,7 @@ def _dispatch(args: argparse.Namespace, config: PipelineConfig, run_id: str) -> 
         return 0
 
     if args.command == "validate-images":
+        storyboard, _ = _load_valid_storyboard_readonly(config)
         info_map = validate_external_keyframes(config, storyboard)
         print(f"EXTERNAL IMAGES VALID ({len(info_map)} shots):")
         for sid, info in info_map.items():
@@ -131,6 +155,8 @@ def _dispatch(args: argparse.Namespace, config: PipelineConfig, run_id: str) -> 
                 f"{info.width}x{info.height} (ar={info.aspect_ratio}) | sha256={info.sha256[:12]}"
             )
         return 0
+
+    storyboard, report = run_stage2_storyboard(config, run_id=run_id)
 
     if args.command == "radio-cut":
         audio_out = run_stage4_audio(
@@ -165,7 +191,17 @@ def _dispatch(args: argparse.Namespace, config: PipelineConfig, run_id: str) -> 
         return 0
 
     if args.command == "heritage-refs":
-        paths = generate_offline_heritage_references(config)
+        with track_stage_failure(
+            config.logs_path,
+            run_id=run_id,
+            stage="stage1_heritage_refs",
+            shot_id="all",
+            provider="offline_pillow",
+            model="pillow_heritage_compositor",
+            actual_hardware="local_cpu_pillow",
+            extra_secrets=secrets_from_config(config),
+        ):
+            paths = generate_offline_heritage_references(config)
         for p in paths:
             append_run_log(
                 config.logs_path,

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from pipeline.config import load_config, validate_cloudflare_settings
 from pipeline.logger import new_run_id
@@ -53,7 +55,11 @@ class OfflinePipelineSmokeTests(unittest.TestCase):
                 for line in config.logs_path.read_text(encoding="utf-8").splitlines()
             ]
             run2_nar = [
-                row for row in log_lines if row["run_id"] == run_id_2 and row["stage"] == "stage4_narration"
+                row
+                for row in log_lines
+                if row.get("record_type", "stage") == "stage"
+                and row["run_id"] == run_id_2
+                and row["stage"] == "stage4_narration"
             ]
             self.assertEqual(len(run2_nar), 10)
             self.assertTrue(all(row["cache_hit"] for row in run2_nar))
@@ -83,10 +89,19 @@ class OfflinePipelineSmokeTests(unittest.TestCase):
     def test_cloudflare_config_validation_messages(self) -> None:
         from dataclasses import replace
 
+        cf_env_keys = {
+            "CLOUDFLARE_ACCOUNT_ID",
+            "CLOUDFLARE_API_TOKEN",
+            "CLOUDFLARE_TOKEN_TYPE",
+            "IMAGE_MODEL",
+        }
+        isolated_env = {k: v for k, v in os.environ.items() if k not in cf_env_keys}
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            cfg = load_config(root)
-            issues = validate_cloudflare_settings(cfg)
+            with patch.dict(os.environ, isolated_env, clear=True):
+                cfg = load_config(root)
+                issues = validate_cloudflare_settings(cfg)
             self.assertTrue(any(".env file not found" in msg for msg in issues))
             self.assertTrue(any("CLOUDFLARE_ACCOUNT_ID" in msg for msg in issues))
             self.assertTrue(any("CLOUDFLARE_API_TOKEN" in msg for msg in issues))
@@ -218,7 +233,13 @@ class OfflinePipelineSmokeTests(unittest.TestCase):
             run2 = new_run_id()
             run_stage3_keyframes(cfg, sb, run_id=run2)
             rows = [json.loads(line) for line in cfg.logs_path.read_text(encoding="utf-8").splitlines()]
-            r2_rows = [r for r in rows if r["run_id"] == run2 and r["stage"] == "stage3_keyframes"]
+            r2_rows = [
+                r
+                for r in rows
+                if r.get("record_type", "stage") == "stage"
+                and r["run_id"] == run2
+                and r["stage"] == "stage3_keyframes"
+            ]
             self.assertEqual(len(r2_rows), 10)
             self.assertTrue(all(r["cache_hit"] and r["seed"] is None and r["estimated_cost_usd"] == 0.0 for r in r2_rows))
 
@@ -262,7 +283,13 @@ class OfflinePipelineSmokeTests(unittest.TestCase):
             r2 = new_run_id()
             run_stage4_audio(cfg, sb, run_id=r2)
             rows = [json.loads(line) for line in cfg.logs_path.read_text(encoding="utf-8").splitlines()]
-            mus2 = [row for row in rows if row["run_id"] == r2 and row["stage"] == "stage4_music"]
+            mus2 = [
+                row
+                for row in rows
+                if row.get("record_type", "stage") == "stage"
+                and row["run_id"] == r2
+                and row["stage"] == "stage4_music"
+            ]
             self.assertEqual(len(mus2), 1)
             self.assertTrue(mus2[0]["cache_hit"])
 

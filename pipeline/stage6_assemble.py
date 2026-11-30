@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from pipeline.config import PipelineConfig
-from pipeline.logger import RunLogEntry, append_run_log
+from pipeline.logger import RunLogEntry, append_run_log, secrets_from_config, track_stage_failure
 from pipeline.providers.video_adapter import render_ken_burns_clip
 from pipeline.retry import NonRetryableError
 from pipeline.stage4_audio import AudioStageOutput
@@ -187,37 +187,46 @@ def run_stage6_radio_cut(
     """Build playable radio-cut audio WAV and (when FFmpeg is installed) black-screen MP4."""
     config.ensure_directories()
     t0 = time.perf_counter()
-    mix_wav = mix_radio_cut_wav(config, storyboard, audio_out)
-    mp4_path: Path | None = None
+    with track_stage_failure(
+        config.logs_path,
+        run_id=run_id,
+        stage="stage6_radio_cut",
+        shot_id="all",
+        provider="local_radio_cut",
+        model="pure_python_wav_and_ffmpeg",
+        extra_secrets=secrets_from_config(config),
+    ):
+        mix_wav = mix_radio_cut_wav(config, storyboard, audio_out)
+        mp4_path: Path | None = None
 
-    if shutil.which(config.ffmpeg_bin) is not None:
-        shots_dur = sum(t["effective_shot_duration_sec"] for t in audio_out.shot_timings)
-        end_dur = float(storyboard["end_card"]["duration_sec"])
-        total_dur = shots_dur + end_dur
-        candidate_mp4 = config.exports_dir / "radio_cut.mp4"
-        sub_escaped = _escape_ffmpeg_sub_path(audio_out.srt_path)
-        _run_ffmpeg(
-            config.ffmpeg_bin,
-            [
-                "-f",
-                "lavfi",
-                "-i",
-                f"color=c=black:s=1280x720:d={total_dur:.3f}:r=24",
-                "-i",
-                str(mix_wav),
-                "-vf",
-                f"subtitles='{sub_escaped}',format=yuv420p",
-                "-c:v",
-                "libx264",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-shortest",
-                str(candidate_mp4),
-            ],
-        )
-        mp4_path = candidate_mp4
+        if shutil.which(config.ffmpeg_bin) is not None:
+            shots_dur = sum(t["effective_shot_duration_sec"] for t in audio_out.shot_timings)
+            end_dur = float(storyboard["end_card"]["duration_sec"])
+            total_dur = shots_dur + end_dur
+            candidate_mp4 = config.exports_dir / "radio_cut.mp4"
+            sub_escaped = _escape_ffmpeg_sub_path(audio_out.srt_path)
+            _run_ffmpeg(
+                config.ffmpeg_bin,
+                [
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    f"color=c=black:s=1280x720:d={total_dur:.3f}:r=24",
+                    "-i",
+                    str(mix_wav),
+                    "-vf",
+                    f"subtitles='{sub_escaped}',format=yuv420p",
+                    "-c:v",
+                    "libx264",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                    "-shortest",
+                    str(candidate_mp4),
+                ],
+            )
+            mp4_path = candidate_mp4
 
     elapsed = round(time.perf_counter() - t0, 3)
     append_run_log(
@@ -331,22 +340,18 @@ def _build_ducked_audio_master(
     return out_wav
 
 
-def run_stage6_assemble(
+def _assemble_dual_exports(
     config: PipelineConfig,
     storyboard: dict[str, Any],
     audio_out: AudioStageOutput,
     clip_paths: dict[str, Path],
-    run_id: str,
     keyframe_paths: dict[str, Path] | None = None,
 ) -> dict[str, Path]:
-    """Assemble final 16:9 and 9:16 MP4 films with ducked score, subtitles, and 3s AI end card."""
-    config.ensure_directories()
     if shutil.which(config.ffmpeg_bin) is None:
         raise NonRetryableError(
             f"FFmpeg binary '{config.ffmpeg_bin}' not found on PATH. Cannot assemble final MP4s."
         )
 
-    t0 = time.perf_counter()
     master_audio = _build_ducked_audio_master(
         config, storyboard, audio_out, config.outputs_dir / "tmp" / "master_audio.wav"
     )
@@ -471,7 +476,36 @@ def run_stage6_assemble(
             ],
         )
         exports[ratio_key] = final_out
+    return exports
 
+
+def run_stage6_assemble(
+    config: PipelineConfig,
+    storyboard: dict[str, Any],
+    audio_out: AudioStageOutput,
+    clip_paths: dict[str, Path],
+    run_id: str,
+    keyframe_paths: dict[str, Path] | None = None,
+) -> dict[str, Path]:
+    """Assemble final 16:9 and 9:16 MP4 films with ducked score, subtitles, and 3s AI end card."""
+    config.ensure_directories()
+    t0 = time.perf_counter()
+    with track_stage_failure(
+        config.logs_path,
+        run_id=run_id,
+        stage="stage6_assemble",
+        shot_id="all",
+        provider="ffmpeg",
+        model="libx264_aac_loudnorm",
+        extra_secrets=secrets_from_config(config),
+    ):
+        exports = _assemble_dual_exports(
+            config=config,
+            storyboard=storyboard,
+            audio_out=audio_out,
+            clip_paths=clip_paths,
+            keyframe_paths=keyframe_paths,
+        )
     elapsed = round(time.perf_counter() - t0, 3)
     append_run_log(
         config.logs_path,

@@ -11,7 +11,7 @@ help:
 	@echo "  make clean-tmp  - Remove temporary files in outputs/tmp"
 
 test:
-	$(PYTHON) -m unittest discover -s tests -v
+	$(PYTHON) -m pytest -q
 
 validate:
 	$(PYTHON) -m pipeline.cli validate

@@ -9,7 +9,13 @@ from typing import Any
 
 from pipeline.cache import compute_cache_key, file_sha256, is_cache_valid, load_manifest, save_manifest
 from pipeline.config import PipelineConfig
-from pipeline.logger import RunLogEntry, append_run_log
+from pipeline.logger import (
+    ModelCallLogContext,
+    RunLogEntry,
+    append_run_log,
+    secrets_from_config,
+    track_stage_failure,
+)
 from pipeline.providers.gemini_client import (
     generate_gemini_tts_narration,
     generate_placeholder_narration,
@@ -162,27 +168,46 @@ def run_stage4_audio(
             continue
 
         t0 = time.perf_counter()
-        if provider == "gemini_tts":
-            res = generate_gemini_tts_narration(
-                config=config,
-                text=text,
-                style_instruction=style,
-                output_path=out_path,
-            )
-        elif provider == "local_tts":
-            res = generate_local_tts_narration(
-                config=config,
-                text=text,
-                style_instruction=style,
-                output_path=out_path,
-                shot_index=idx,
-            )
-        else:
-            res = generate_placeholder_narration(
-                text=text,
-                output_path=out_path,
-                shot_index=idx,
-            )
+        cfg_secrets = secrets_from_config(config)
+        with track_stage_failure(
+            config.logs_path,
+            run_id=run_id,
+            stage="stage4_narration",
+            shot_id=shot_id,
+            provider=provider,
+            model=model_name,
+            estimated_cost_usd=None if provider == "gemini_tts" else 0.0,
+            actual_hardware="gemini_api" if provider == "gemini_tts" else "cpu",
+            extra_secrets=cfg_secrets,
+        ):
+            if provider == "gemini_tts":
+                res = generate_gemini_tts_narration(
+                    config=config,
+                    text=text,
+                    style_instruction=style,
+                    output_path=out_path,
+                    log_context=ModelCallLogContext(
+                        logs_path=config.logs_path,
+                        run_id=run_id,
+                        stage="stage4_narration",
+                        shot_id=shot_id,
+                        extra_secrets=cfg_secrets,
+                    ),
+                )
+            elif provider == "local_tts":
+                res = generate_local_tts_narration(
+                    config=config,
+                    text=text,
+                    style_instruction=style,
+                    output_path=out_path,
+                    shot_index=idx,
+                )
+            else:
+                res = generate_placeholder_narration(
+                    text=text,
+                    output_path=out_path,
+                    shot_index=idx,
+                )
         elapsed = round(time.perf_counter() - t0, 3)
 
         manifest.setdefault("items", {})[shot_id] = {
@@ -210,11 +235,13 @@ def run_stage4_audio(
                 cache_hit=False,
                 latency_sec=elapsed,
                 estimated_cost_usd=res.estimated_cost_usd,
+                actual_hardware="gemini_api" if res.provider == "gemini_tts" else "cpu",
                 metadata={
                     "measured_duration_sec": res.duration_sec,
                     "is_placeholder": res.is_placeholder,
                 },
             ),
+            extra_secrets=cfg_secrets,
         )
 
     srt_path, shot_timings = build_subtitles_srt(
@@ -284,12 +311,21 @@ def run_stage4_audio(
         )
     else:
         t0 = time.perf_counter()
-        music_result = resolve_music_track(
-            config,
-            target_duration_sec=music_target,
-            music_cfg=music_cfg,
-            shot_timings=shot_timings,
-        )
+        with track_stage_failure(
+            config.logs_path,
+            run_id=run_id,
+            stage="stage4_music",
+            shot_id="soundtrack",
+            provider=config.music_provider,
+            model=music_model_tag,
+            extra_secrets=secrets_from_config(config),
+        ):
+            music_result = resolve_music_track(
+                config,
+                target_duration_sec=music_target,
+                music_cfg=music_cfg,
+                shot_timings=shot_timings,
+            )
         music_elapsed = round(time.perf_counter() - t0, 3)
 
         manifest["timings"] = shot_timings

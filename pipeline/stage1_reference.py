@@ -8,7 +8,13 @@ from typing import Any
 
 from pipeline.cache import compute_cache_key, file_sha256, is_cache_valid, load_manifest, save_manifest
 from pipeline.config import PipelineConfig
-from pipeline.logger import RunLogEntry, append_run_log
+from pipeline.logger import (
+    ModelCallLogContext,
+    RunLogEntry,
+    append_run_log,
+    secrets_from_config,
+    track_stage_failure,
+)
 from pipeline.providers.cloudflare_flux import generate_flux_image
 
 
@@ -83,14 +89,34 @@ def run_stage1_reference(
             continue
 
         t0 = time.perf_counter()
-        result = generate_flux_image(
-            config=config,
-            prompt=prompt,
-            output_path=out_path,
-            width=1152,
-            height=640,
+        cfg_secrets = secrets_from_config(config)
+        with track_stage_failure(
+            config.logs_path,
+            run_id=run_id,
+            stage="stage1_reference",
+            shot_id=item_key,
+            provider="cloudflare_workers_ai",
+            model=config.image_model,
             seed=seed,
-        )
+            estimated_cost_usd=None,
+            actual_hardware="cloudflare_serverless",
+            extra_secrets=cfg_secrets,
+        ):
+            result = generate_flux_image(
+                config=config,
+                prompt=prompt,
+                output_path=out_path,
+                width=1152,
+                height=640,
+                seed=seed,
+                log_context=ModelCallLogContext(
+                    logs_path=config.logs_path,
+                    run_id=run_id,
+                    stage="stage1_reference",
+                    shot_id=item_key,
+                    extra_secrets=cfg_secrets,
+                ),
+            )
         elapsed = round(time.perf_counter() - t0, 3)
 
         manifest.setdefault("items", {})[item_key] = {
@@ -117,8 +143,10 @@ def run_stage1_reference(
                 cache_hit=False,
                 seed=seed,
                 latency_sec=elapsed,
+                estimated_cost_usd=result.estimated_cost_usd,
                 actual_hardware="cloudflare_serverless",
             ),
+            extra_secrets=cfg_secrets,
         )
 
     return outputs

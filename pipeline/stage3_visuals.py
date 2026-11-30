@@ -8,7 +8,13 @@ from typing import Any
 
 from pipeline.cache import compute_cache_key, file_sha256, is_cache_valid, load_manifest, save_manifest
 from pipeline.config import PipelineConfig
-from pipeline.logger import RunLogEntry, append_run_log
+from pipeline.logger import (
+    ModelCallLogContext,
+    RunLogEntry,
+    append_run_log,
+    secrets_from_config,
+    track_stage_failure,
+)
 from pipeline.providers.cloudflare_flux import generate_flux_image
 from pipeline.providers.external_images import find_shot_image_candidates, validate_external_keyframes
 from pipeline.providers.offline_visuals import (
@@ -93,7 +99,17 @@ def run_stage3_keyframes(
 
     if config.image_provider == "external_local":
         t0 = time.perf_counter()
-        ext_map = validate_external_keyframes(config, storyboard, shot_id_filter=shot_id_filter)
+        with track_stage_failure(
+            config.logs_path,
+            run_id=run_id,
+            stage="stage3_keyframes",
+            shot_id=shot_id_filter or "all",
+            provider="external_manual",
+            model="user_supplied_external_image",
+            actual_hardware="external_supplied",
+            extra_secrets=secrets_from_config(config),
+        ):
+            ext_map = validate_external_keyframes(config, storyboard, shot_id_filter=shot_id_filter)
         validate_elapsed = round(time.perf_counter() - t0, 4)
 
         for shot in storyboard["shots"]:
@@ -228,29 +244,53 @@ def run_stage3_keyframes(
 
         out_path = config.keyframes_dir / f"{shot_id}.png"
         t0 = time.perf_counter()
-        if use_offline:
-            generate_offline_scene_image(
-                config=config,
-                shot=shot,
-                output_path=out_path,
-                cropped_refs=cropped_refs,
-            )
-            provider_used = "offline_local"
-            model_used = "local_svg_and_ref_crop_compositor"
-            hardware_used = "local_cpu_ffmpeg"
-        else:
-            img = generate_flux_image(
-                config=config,
-                prompt=prompt,
-                output_path=out_path,
-                width=target_w,
-                height=target_h,
-                seed=seed,
-                reference_images=refs,
-            )
-            provider_used = img.provider
-            model_used = img.model
-            hardware_used = "cloudflare_serverless"
+        expected_hw = "local_cpu_ffmpeg" if use_offline else "cloudflare_serverless"
+        cfg_secrets = secrets_from_config(config)
+        stage_cost_usd: float | None = 0.0 if use_offline else None
+        with track_stage_failure(
+            config.logs_path,
+            run_id=run_id,
+            stage="stage3_keyframes",
+            shot_id=shot_id,
+            provider=active_provider,
+            model=active_model,
+            seed=seed,
+            estimated_cost_usd=stage_cost_usd,
+            actual_hardware=expected_hw,
+            extra_secrets=cfg_secrets,
+        ):
+            if use_offline:
+                generate_offline_scene_image(
+                    config=config,
+                    shot=shot,
+                    output_path=out_path,
+                    cropped_refs=cropped_refs,
+                )
+                provider_used = "offline_local"
+                model_used = "local_svg_and_ref_crop_compositor"
+                hardware_used = "local_cpu_ffmpeg"
+                stage_cost_usd = 0.0
+            else:
+                img = generate_flux_image(
+                    config=config,
+                    prompt=prompt,
+                    output_path=out_path,
+                    width=target_w,
+                    height=target_h,
+                    seed=seed,
+                    reference_images=refs,
+                    log_context=ModelCallLogContext(
+                        logs_path=config.logs_path,
+                        run_id=run_id,
+                        stage="stage3_keyframes",
+                        shot_id=shot_id,
+                        extra_secrets=cfg_secrets,
+                    ),
+                )
+                provider_used = img.provider
+                model_used = img.model
+                hardware_used = "cloudflare_serverless"
+                stage_cost_usd = img.estimated_cost_usd
         elapsed = round(time.perf_counter() - t0, 3)
 
         manifest.setdefault("items", {})[shot_id] = {
@@ -277,8 +317,10 @@ def run_stage3_keyframes(
                 cache_hit=False,
                 seed=seed,
                 latency_sec=elapsed,
+                estimated_cost_usd=stage_cost_usd,
                 actual_hardware=hardware_used,
             ),
+            extra_secrets=cfg_secrets,
         )
 
     return results
@@ -339,15 +381,30 @@ def run_stage3_videos(
             )
             continue
 
+        expected_video_model = {
+            "wan22": "Wan-AI/Wan2.2-TI2V-5B",
+            "hunyuan15": "tencent/HunyuanVideo-1.5",
+            "ken_burns": "ffmpeg_zoompan",
+        }.get(config.video_provider, config.video_provider)
         t0 = time.perf_counter()
-        clip = resolve_shot_video(
-            config=config,
+        with track_stage_failure(
+            config.logs_path,
+            run_id=run_id,
+            stage="stage3_videos",
             shot_id=shot_id,
-            shot_index=idx,
-            duration_sec=float(shot["duration_sec"]),
-            keyframe_path=keyframe_path,
-            allow_ken_burns_fallback=allow_ken_burns_fallback,
-        )
+            provider=config.video_provider,
+            model=expected_video_model,
+            actual_hardware="cpu",
+            extra_secrets=secrets_from_config(config),
+        ):
+            clip = resolve_shot_video(
+                config=config,
+                shot_id=shot_id,
+                shot_index=idx,
+                duration_sec=float(shot["duration_sec"]),
+                keyframe_path=keyframe_path,
+                allow_ken_burns_fallback=allow_ken_burns_fallback,
+            )
         elapsed = round(time.perf_counter() - t0, 3)
 
         manifest.setdefault("items", {})[shot_id] = {

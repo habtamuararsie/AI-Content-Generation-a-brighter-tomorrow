@@ -7,7 +7,7 @@ from typing import Any
 
 from pipeline.cache import file_sha256, save_manifest
 from pipeline.config import PipelineConfig
-from pipeline.logger import RunLogEntry, append_run_log
+from pipeline.logger import RunLogEntry, append_run_log, secrets_from_config, track_stage_failure
 from pipeline.validate import ValidationReport, load_and_validate_storyboard
 
 
@@ -18,9 +18,18 @@ def run_stage2_storyboard(
     """Validate storyboard.json against storyboard.schema.json and write manifest."""
     config.ensure_directories()
     t0 = time.perf_counter()
-    storyboard, report = load_and_validate_storyboard(
-        config.storyboard_path, config.schema_path
-    )
+    with track_stage_failure(
+        config.logs_path,
+        run_id=run_id,
+        stage="stage2_storyboard",
+        shot_id="all",
+        provider="local_validator",
+        model="jsonschema_and_timing",
+        extra_secrets=secrets_from_config(config),
+    ):
+        storyboard, report = load_and_validate_storyboard(
+            config.storyboard_path, config.schema_path
+        )
     elapsed = round(time.perf_counter() - t0, 4)
 
     manifest_path = config.manifests_dir / "storyboard_manifest.json"
