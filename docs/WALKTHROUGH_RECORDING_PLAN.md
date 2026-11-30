@@ -94,9 +94,9 @@ Copy-Item outputs\exports\radio_cut_mix.wav, outputs\exports\radio_cut.mp4 "$bac
 ```
 
 ### Step C — Live Verification (On Camera)
-Show `logs/runs.jsonl` entries for the latest `run_id` and compare `outputs/narration/*.wav` timestamps:
+Show `logs/runs.jsonl` entries for the latest `run_id` (showing `record_type` and `attempt` for any `model_call` entries while defaulting legacy stage rows cleanly) and compare `outputs/narration/*.wav` timestamps:
 ```powershell
-.\.venv\Scripts\python.exe -c "import json; rows=[json.loads(l) for l in open('logs/runs.jsonl', encoding='utf-8') if l.strip()]; rid=rows[-1]['run_id']; print('LATEST run_id:', rid); [print(f\"{r['stage']:17} | {str(r['shot_id']):10} | status={r['status']:8} | cache_hit={str(r['cache_hit']):5} | latency={r['latency_sec']}s\") for r in rows if r['run_id']==rid]"
+.\.venv\Scripts\python.exe -c "import json; rows=[json.loads(l) for l in open('logs/runs.jsonl', encoding='utf-8') if l.strip()]; rid=rows[-1]['run_id']; print('LATEST run_id:', rid); [print(' | '.join([format(str(r.get('record_type','stage')),'10'), format(str(r.get('stage','')),'17'), format(str(r.get('shot_id','')),'10'), 'attempt=' + format(str(r.get('attempt')) if r.get('record_type','stage')=='model_call' and r.get('attempt') is not None else '-','2'), 'status=' + format(str(r.get('status','')),'14'), 'cache_hit=' + format(str(r.get('cache_hit','')),'5'), 'latency=' + str(r.get('latency_sec')) + 's'])) for r in rows if r.get('run_id')==rid]"
 Get-ChildItem outputs/narration/*.wav | Select-Object Name, LastWriteTime | Sort-Object LastWriteTime
 ```
 

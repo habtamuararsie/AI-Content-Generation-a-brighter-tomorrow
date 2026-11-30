@@ -3,7 +3,7 @@
 **Subtitle:** *From Our Roots to Our Future*  
 **Format:** 60–90 second realistic documentary short film (10 narrative shots + 3.0s AI disclosure end card; target ~80s total) in `16:9` and `9:16`.
 
-> **Current Workflow (`external_local` + Free Local Narration & Original Score):** External PNG/JPG/JPEG keyframes placed in `outputs/keyframes/` are validated via [`external_images.py`](pipeline/providers/external_images.py), animated with FFmpeg Ken Burns (`1080p` `16:9` and native `1080x1920` `9:16`), narrated offline with `local_tts` (Windows WinRT/SAPI5 speech synthesis or POSIX `espeak-ng`/`espeak`/`say` fallback), scored with `local_score` (original 82 BPM D-major multi-instrument procedural film score synced to `storyboard.json` cues), and assembled with `.srt` subtitles, sidechain ducking, `-14 LUFS` normalization, and a 3.0s AI disclosure end card at **$0.00 API cost** (`ALLOW_PAID_API=false`). Live cloud providers (`gemini_tts`, `cloudflare_flux`, `wan22`, `ace_step_15`) remain supported via CLI/env when credentials and GPU runs are enabled.
+> **Current Workflow (`external_local` + Free Local Narration & Original Score):** External PNG/JPG/JPEG keyframes placed in `outputs/keyframes/` are validated via [`external_images.py`](pipeline/providers/external_images.py), animated with FFmpeg Ken Burns (`1080p` `16:9` and native `1080x1920` `9:16`), narrated offline with `local_tts` (Windows WinRT/SAPI5 speech synthesis or POSIX `espeak-ng`/`espeak`/`say` fallback), scored with `local_score` (original 82 BPM D pentatonic heritage-inspired multi-instrument procedural film score, `procedural_pentatonic_heritage_82bpm_v2`, synced to `storyboard.json` cues), and assembled with `.srt` subtitles, sidechain ducking, `-14 LUFS` normalization, and a 3.0s AI disclosure end card at **$0.00 logged pipeline API cost** (`ALLOW_PAID_API=false`). Live cloud providers (`gemini_tts`, `cloudflare_flux`, `wan22`, `ace_step_15`) remain supported via CLI/env when credentials and GPU runs are enabled.
 
 ---
 
@@ -45,17 +45,20 @@ cp .env.example .env
 Run these commands first to verify the repository on your machine:
 
 ```powershell
-# 1. Run all offline unit & smoke tests
-python -m unittest discover -s tests -v
+# 1. Run all offline unit & smoke tests (complete suite, including pytest-style video adapter tests)
+.\.venv\Scripts\python.exe -m pytest -q
+
+# Optional stdlib runner (runs the 52 unittest cases; excludes the 5 pytest-only tests in test_video_adapter.py)
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
 # 2. Validate storyboard.json against storyboard.schema.json (10 shots + 3s end card = 80s)
-python -m pipeline.cli validate
+.\.venv\Scripts\python.exe -m pipeline.cli validate
 
 # 3. Generate the offline draft Radio Cut (placeholder audio + synced .srt + mix WAV)
-python -m pipeline.cli radio-cut
+.\.venv\Scripts\python.exe -m pipeline.cli radio-cut
 ```
 
-*(If `make` is installed, you can also run `make test`, `make validate`, and `make radio-cut`.)*
+*(If `make` is installed, you can also run `make test`, `make validate`, and `make radio-cut`; `make test` runs `pytest -q`.)*
 
 ---
 
@@ -81,7 +84,7 @@ python -m pipeline.cli verify-cf
    ```powershell
    .\.venv\Scripts\python.exe -m pipeline.cli validate-images
    ```
-3. **One-Command Zero-Cost Film Export:** Run the complete pipeline using external keyframes, offline spoken narration (`local_tts`), original procedural D-major score (`local_score`), and FFmpeg Ken Burns motion (zero paid API calls):
+3. **One-Command Zero-Cost Film Export:** Run the complete pipeline using external keyframes, offline spoken narration (`local_tts`), original procedural pentatonic heritage-inspired score (`local_score`), and FFmpeg Ken Burns motion (zero paid pipeline API calls):
    ```powershell
    .\.venv\Scripts\python.exe -m pipeline.cli run-all --image-provider external_local --narration-provider local_tts --video-provider ken_burns --music-provider local_score
    ```
